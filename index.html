@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JobTrack — Job Application Tracker</title>
+  <link rel="stylesheet" href="css/styles.css" />
+  <script src="https://unpkg.com/vue@3.5.13/dist/vue.global.prod.js"></script>
+  <script src="js/config.js"></script>
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <div id="app" v-cloak>
+    <!-- ================= LOGIN / REGISTER ================= -->
+    <main v-if="!user" class="auth">
+      <div class="auth-card">
+        <h1 class="logo">Job<span>Track</span></h1>
+        <p class="muted">Keep every application, status and deadline in one place.</p>
+
+        <div class="tabs">
+          <button :class="{ active: authMode === 'login' }" @click="authMode = 'login'; authError = ''">Log in</button>
+          <button :class="{ active: authMode === 'register' }" @click="authMode = 'register'; authError = ''">Register</button>
+        </div>
+
+        <form @submit.prevent="submitAuth">
+          <label v-if="authMode === 'register'">Full name
+            <input v-model="authForm.full_name" required maxlength="120" autocomplete="name" />
+          </label>
+          <label>E-mail
+            <input v-model="authForm.email" type="email" required autocomplete="email" />
+          </label>
+          <label>Password
+            <input v-model="authForm.password" type="password" required minlength="8"
+                   :autocomplete="authMode === 'login' ? 'current-password' : 'new-password'" />
+          </label>
+          <p v-if="authError" class="error">{{ authError }}</p>
+          <button class="primary wide" :disabled="authBusy">
+            {{ authBusy ? "Please wait…" : authMode === "login" ? "Log in" : "Create account" }}
+          </button>
+        </form>
+      </div>
+    </main>
+
+    <!-- ================= APP ================= -->
+    <template v-else>
+      <header class="topbar">
+        <h1 class="logo">Job<span>Track</span></h1>
+        <div class="user">
+          <span>{{ user.full_name }}</span>
+          <button class="ghost" @click="logout">Log out</button>
+        </div>
+      </header>
+
+      <main class="container">
+        <!-- Dashboard -->
+        <section v-if="stats" class="stats">
+          <button v-for="s in statuses" :key="s" class="stat" :class="[s, { selected: filters.status === s }]"
+                  @click="filterByStatus(s)">
+            <span class="stat-number">{{ stats.by_status[s] }}</span>
+            <span class="stat-label">{{ s }}</span>
+          </button>
+        </section>
+
+        <section v-if="stats && (stats.upcoming_deadlines.length || stats.overdue)" class="deadlines">
+          <h2>Upcoming deadlines</h2>
+          <p v-if="stats.overdue" class="overdue-note">
+            ⚠ {{ stats.overdue }} saved application(s) passed their deadline without applying.
+          </p>
+          <ul>
+            <li v-for="a in stats.upcoming_deadlines" :key="a.id" @click="selected = a">
+              <strong>{{ a.company }}</strong> — {{ a.position }}
+              <span class="badge soon">{{ deadlineLabel(a) }}</span>
+            </li>
+          </ul>
+        </section>
+
+        <!-- Toolbar: search + filters -->
+        <section class="toolbar">
+          <form class="filters" @submit.prevent="applyFilters">
+            <input v-model="filters.q" type="search" placeholder="Search company, position, location…" />
+            <select v-model="filters.status" @change="applyFilters">
+              <option value="">All statuses</option>
+              <option v-for="s in statuses" :key="s" :value="s">{{ s }}</option>
+            </select>
+            <select v-model="filters.sort" @change="applyFilters">
+              <option value="-created_at">Newest first</option>
+              <option value="created_at">Oldest first</option>
+              <option value="deadline">Deadline (soonest)</option>
+              <option value="company">Company A–Z</option>
+              <option value="status">Status</option>
+            </select>
+            <button>Search</button>
+            <button v-if="hasFilters" type="button" class="ghost" @click="clearFilters">Clear</button>
+          </form>
+          <button class="primary" @click="openCreate">+ Add application</button>
+        </section>
+
+        <!-- List: loading / error / empty / data -->
+        <section class="list">
+          <p v-if="loading" class="state">Loading…</p>
+          <div v-else-if="error" class="state error">
+            {{ error }} <button @click="load">Try again</button>
+          </div>
+          <div v-else-if="applications.length === 0" class="state">
+            <template v-if="hasFilters">No applications match your filters.</template>
+            <template v-else>No applications yet. Add your first one!</template>
+          </div>
+          <table v-else>
+            <thead>
+              <tr><th>Company</th><th>Position</th><th>Location</th><th>Status</th><th>Deadline</th><th></th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="a in applications" :key="a.id" @click="selected = a">
+                <td><strong>{{ a.company }}</strong></td>
+                <td>{{ a.position }}</td>
+                <td>{{ a.location || "—" }}</td>
+                <td @click.stop>
+                  <select class="status-select" :class="a.status" :value="a.status"
+                          @change="changeStatus(a, $event.target.value)">
+                    <option v-for="s in statuses" :key="s" :value="s">{{ s }}</option>
+                  </select>
+                </td>
+                <td>
+                  <span :class="['badge', deadlineClass(a)]">{{ a.deadline ? a.deadline + " · " + deadlineLabel(a) : "—" }}</span>
+                </td>
+                <td class="actions" @click.stop>
+                  <button class="ghost" @click="openEdit(a)">Edit</button>
+                  <button class="ghost danger" @click="remove(a)">Delete</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+
+          <nav v-if="pages > 1" class="pager">
+            <button :disabled="page === 1" @click="goTo(page - 1)">‹ Prev</button>
+            <span>Page {{ page }} of {{ pages }} · {{ total }} applications</span>
+            <button :disabled="page === pages" @click="goTo(page + 1)">Next ›</button>
+          </nav>
+        </section>
+      </main>
+
+      <!-- Detail panel -->
+      <aside v-if="selected" class="overlay" @click.self="selected = null">
+        <div class="panel">
+          <button class="close" @click="selected = null" aria-label="Close">×</button>
+          <h2>{{ selected.position }}</h2>
+          <p class="muted">{{ selected.company }}<span v-if="selected.location"> · {{ selected.location }}</span></p>
+          <dl>
+            <dt>Status</dt><dd><span class="badge" :class="selected.status">{{ selected.status }}</span></dd>
+            <dt>Deadline</dt><dd>{{ selected.deadline || "—" }} <span v-if="selected.deadline">({{ deadlineLabel(selected) }})</span></dd>
+            <dt>Link</dt><dd><a v-if="selected.link" :href="selected.link" target="_blank" rel="noopener">{{ selected.link }}</a><span v-else>—</span></dd>
+            <dt>Added</dt><dd>{{ formatDate(selected.created_at) }}</dd>
+          </dl>
+          <h3>Notes</h3>
+          <p class="notes">{{ selected.notes || "No notes yet." }}</p>
+          <div class="panel-actions">
+            <button class="primary" @click="openEdit(selected)">Edit</button>
+            <button class="danger" @click="remove(selected)">Delete</button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Create / edit form -->
+      <aside v-if="showForm" class="overlay" @click.self="showForm = false">
+        <form class="panel" @submit.prevent="saveForm">
+          <button type="button" class="close" @click="showForm = false" aria-label="Close">×</button>
+          <h2>{{ editingId ? "Edit application" : "New application" }}</h2>
+          <div class="grid">
+            <label>Company *<input v-model="form.company" required maxlength="120" /></label>
+            <label>Position *<input v-model="form.position" required maxlength="120" /></label>
+            <label>Location<input v-model="form.location" maxlength="120" /></label>
+            <label>Status
+              <select v-model="form.status">
+                <option v-for="s in statuses" :key="s" :value="s">{{ s }}</option>
+              </select>
+            </label>
+            <label>Deadline<input v-model="form.deadline" type="date" /></label>
+            <label>Link<input v-model="form.link" type="url" placeholder="https://…" /></label>
+          </div>
+          <label>Notes (interviews, requirements, next steps)
+            <textarea v-model="form.notes" rows="5" maxlength="5000"></textarea>
+          </label>
+          <p v-if="formError" class="error">{{ formError }}</p>
+          <div class="panel-actions">
+            <button class="primary" :disabled="saving">{{ saving ? "Saving…" : "Save" }}</button>
+            <button type="button" class="ghost" @click="showForm = false">Cancel</button>
+          </div>
+        </form>
+      </aside>
+
+      <div v-if="toast" class="toast">{{ toast }}</div>
+    </template>
+  </div>
+</body>
+</html>
